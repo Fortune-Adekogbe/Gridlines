@@ -62,6 +62,9 @@ TECHNOLOGIES = {
 }
 AGGREGATES = {"HOUR TOTAL", "ZTOTAL", "TOTAL"}
 NORMAL_FREQUENCY = (49.75, 50.25)
+GENERATION_FIELDS = ("peak", "trough", "grid_0600")
+ENERGY_FIELDS = ("energy_generated", "energy_sent")
+FREQUENCY_FIELDS = ("frequency_low", "frequency_high", "frequency_0600", "frequency_peak", "frequency_trough")
 
 
 @dataclass
@@ -291,6 +294,10 @@ def date_window(frame, start, end):
     return frame.loc[frame["date"].between(start, end)].copy()
 
 
+def report_dates(frame, fields):
+    return frame.loc[frame[list(fields)].notna().any(axis=1), "date"]
+
+
 def backfill_daily(daily, grid):
     """Fill missing daily generation measurements from national hourly totals."""
     if grid.empty:
@@ -390,8 +397,7 @@ def common_plant_hours(plants, selected):
 
 
 def frequency_summary(daily):
-    fields = ["frequency_low", "frequency_high", "frequency_peak", "frequency_trough", "frequency_0600"]
-    observations = daily[fields]
+    observations = daily[list(FREQUENCY_FIELDS)]
     observed = observations.notna().any(axis=1)
     excursions = ((observations < NORMAL_FREQUENCY[0]) | (observations > NORMAL_FREQUENCY[1])).any(axis=1)
     return int(excursions.sum()), int(observed.sum()), int(observations.notna().sum().sum())
