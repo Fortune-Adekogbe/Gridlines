@@ -14,7 +14,6 @@ from grid_data import (
     report_dates, voltage_observation,
 )
 from grid_repository import load_hourly, load_plant_comparison, load_plant_statistics
-from grid_state import query_values
 
 
 @dataclass
@@ -24,6 +23,8 @@ class ViewContext:
     start: date
     end: date
     daily_page: object = None
+    default_hour: int | None = None
+    default_plants: list[str] | None = None
 
     @property
     def reports(self):
@@ -112,8 +113,8 @@ def overview(context):
     hourly_report_action(context)
     if selected_metric == "Generation":
         with st.container(horizontal=True, gap="medium"):
-            st.checkbox("Show lowest reported output", key="generation_details", persist_state="session")
-            st.checkbox("Show daily average output", key="generation_average", persist_state="session")
+            st.checkbox("Show lowest reported output", key="generation_details", on_change=note_filter_edit, persist_state="session")
+            st.checkbox("Show daily average output", key="generation_average", on_change=note_filter_edit, persist_state="session")
     overview_details(context, frame, hourly)
 
 
@@ -204,7 +205,7 @@ def hourly_report_action(context):
         st.caption(f"No hourly report for {selected:%d %b %Y}.")
     if st.button(f"See hourly generation for {hourly_day:%d %b %Y}", key="open_daily", icon=":material/arrow_forward:"):
         choose_day(hourly_day)
-        st.switch_page(context.daily_page, query_params=query_values(st.session_state))
+        st.switch_page(context.daily_page)
 
 
 def overview_details(context, frame, hourly):
@@ -290,7 +291,7 @@ def daily_explorer(context):
                 on_change=choose_report_day, required=True,
             )
         else:
-            st.date_input("Day", min_value=context.start, max_value=context.end, key="day", format="DD/MM/YYYY", persist_state="session")
+            st.date_input("Day", min_value=context.start, max_value=context.end, key="day", format="DD/MM/YYYY", on_change=note_filter_edit, persist_state="session")
     with controls[1]:
         st.button("Previous", key="previous_day", icon=":material/arrow_back:", disabled=not previous, on_click=choose_day, args=(previous[-1] if previous else current,), width="stretch")
     with controls[2]:
@@ -299,7 +300,7 @@ def daily_explorer(context):
         st.session_state["compare_day"] = None
         st.info("The comparison day has no hourly report in this interval. Choose an available day.")
     with controls[3]:
-        st.selectbox("Compare with", [None, *reversed(available)], key="compare_day", format_func=lambda day: "Choose a comparison day" if day is None else day.strftime("%d %b %Y"), disabled=not available, persist_state="session")
+        st.selectbox("Compare with", [None, *reversed(available)], key="compare_day", format_func=lambda day: "Choose a comparison day" if day is None else day.strftime("%d %b %Y"), disabled=not available, on_change=note_filter_edit, persist_state="session")
     current = st.session_state["day"]
     hourly, _ = load_hourly(current, current)
     grid, plants = hourly.grid, hourly.plants
@@ -338,9 +339,10 @@ def daily_explorer(context):
         exclusions.append(compared.excluded)
         comparison = axis.merge(compared.grid[["hour", "mw", "source"]], on="hour", how="left")
         figure.add_trace(line_trace(comparison, "hour", "mw", compare_day.strftime("%d %b"), AMBER, source="source", dashed=True, markers=True))
+    context.default_hour = 6 if 6 in hours else hours[0]
     if st.session_state.get("selected_hour") not in hours:
-        st.session_state["selected_hour"] = hours[0]
-    st.select_slider("Inspect contributions at", options=hours, key="selected_hour", format_func=hour_label, persist_state="session")
+        st.session_state["selected_hour"] = context.default_hour
+    st.select_slider("Inspect contributions at", options=hours, key="selected_hour", format_func=hour_label, on_change=note_filter_edit, persist_state="session")
     hour = st.session_state["selected_hour"]
     figure.add_vline(x=hour, line_dash="dot", line_color=AMBER, opacity=0.7)
     figure = styled(figure, "MW", 350)
@@ -419,7 +421,7 @@ def power_plants(context):
     if st.session_state.get("technology") not in technologies:
         st.session_state["technology"] = "All technologies"
         st.info("The shared technology filter was unavailable in this interval. All technologies were selected.")
-    st.selectbox("Generation technology", technologies, key="technology", persist_state="session")
+    st.selectbox("Generation technology", technologies, key="technology", on_change=note_filter_edit, persist_state="session")
     summary = all_stations if st.session_state["technology"] == "All technologies" else all_stations.loc[all_stations["technology"] == st.session_state["technology"]]
     st.subheader("Average power by plant")
     st.caption("The percentages show the share of hours each plant reported. Select a bar to add that plant to the comparison.")
@@ -439,12 +441,13 @@ def power_plants(context):
     chart.update_xaxes(title_text="Average power (MW)", range=[lowest - label_space if lowest < 0 else 0, highest + label_space])
     event = render(styled(chart, height=max(350, len(leaders) * 28), hovermode="closest"), "plant_ranking", selectable=True, alt="Top power plants ranked by average power in MW, with the percentage of hours each plant reported beside its bar.")
     options = summary["plant"].tolist()
+    context.default_plants = options[:2]
     selected = st.session_state.get("plants", [])
     retained = [plant for plant in selected if plant in options]
     if selected != retained:
         st.info("Some selected plants have no observations matching this interval and technology. The available selections were retained.")
-    if "_plants_initialized" not in st.session_state:
-        retained = retained or options[:2]
+    if not st.session_state.get("_plants_initialized"):
+        retained = retained or context.default_plants
         st.session_state["_plants_initialized"] = True
     if event.selection.points:
         plant = event.selection.points[-1]["customdata"][0]
@@ -454,7 +457,7 @@ def power_plants(context):
     else:
         st.session_state.pop("_last_rank_selection", None)
     st.session_state["plants"] = retained
-    st.multiselect("Compare power plants", options, key="plants", max_selections=5, placeholder="Search and select up to five plants", persist_state="session")
+    st.multiselect("Compare power plants", options, key="plants", max_selections=5, placeholder="Search and select up to five plants", on_change=note_filter_edit, persist_state="session")
     selected = st.session_state["plants"]
     if selected:
         with st.spinner("Comparing common reporting hours…"):
@@ -521,7 +524,7 @@ def grid_conditions(context):
         selected = pd.Timestamp(event.selection.points[-1]["x"]).date()
         if context.start <= selected <= context.end:
             st.session_state["day"] = selected
-    st.date_input("Inspect a reporting day", min_value=context.start, max_value=context.end, key="day", format="DD/MM/YYYY", persist_state="session")
+    st.date_input("Inspect a reporting day", min_value=context.start, max_value=context.end, key="day", format="DD/MM/YYYY", on_change=note_filter_edit, persist_state="session")
     day = st.session_state["day"]
     row = reports.loc[reports["date"] == day]
     if row.empty or row.iloc[0]["report_count"] == 0:
@@ -544,5 +547,5 @@ def grid_conditions(context):
                 st.caption(str(row[field]) if row[field] is not None else "Observation unavailable")
                 st.caption(row["provenance"].get(field, "Source unavailable"))
     if st.button("Explore this day’s generation →"):
-        st.switch_page(context.daily_page, query_params=query_values(st.session_state))
+        st.switch_page(context.daily_page)
 

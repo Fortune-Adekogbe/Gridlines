@@ -1,58 +1,44 @@
 """Streamlit entry point for the Gridlines explorer."""
 
-from datetime import timedelta
-
 import pandas as pd
 import streamlit as st
 
 from grid_data import ENERGY_FIELDS, FREQUENCY_FIELDS, GENERATION_FIELDS, report_dates
 from grid_repository import DataUnavailable, load_catalog, load_daily, refresh_data
-from grid_state import initial_state, query_values
+from grid_state import DEFAULT_PRESET, PRESET_DAYS, initial_state, latest_available_day, preset_window, query_values
 from grid_views import ViewContext, daily_explorer, grid_conditions, note_filter_edit, overview, power_plants
 
 
-PRESET_DAYS = {"7 days": 7, "30 days": 30, "90 days": 90, "1 year": 365}
-DEFAULT_PRESET = "30 days"
+def current_query_values():
+    return {key: st.query_params.get_all(key) if key == "plant" else st.query_params[key] for key in st.query_params}
 
 
-def initialize_filters(earliest, latest, hourly_dates):
-    parameters = {key: st.query_params.get_all(key) if key == "plant" else st.query_params[key] for key in st.query_params}
+def initialize_filters(earliest, latest, daily, hourly_dates, view):
+    parameters = current_query_values()
     # A widget rerun can arrive before the browser has received the latest URL.
     widget_edit = st.session_state.pop("_filter_edited", False)
     external_change = bool(parameters) and not widget_edit and parameters != st.session_state.get("_last_query")
-    default_window = False
     if "window" not in st.session_state or external_change:
-        values, notices = initial_state(parameters, earliest, latest)
-        available = [day for day in hourly_dates if values["window"][0] <= day <= values["window"][1]]
-        if "day" not in parameters and available:
-            values["day"] = available[-1]
+        metric = parameters.get("metric", "Generation")
+        history_bounds = all_history_bounds(earliest, latest, daily, view, metric)
+        recent_bounds = recent_report_bounds(daily, hourly_dates, history_bounds, view, metric)
+        values, notices = initial_state(
+            parameters, earliest, latest, view=view, hourly_dates=hourly_dates,
+            default_window=preset_window(DEFAULT_PRESET, history_bounds, recent_bounds),
+        )
         for key, value in values.items():
             st.session_state[key] = value
-        if parameters.get("plant"):
-            st.session_state["_plants_initialized"] = True
         st.session_state["_filter_notices"] = notices
-        default_window = not any(key in parameters for key in ("start", "end", "day", "compare_day"))
-        if default_window:
-            st.session_state["preset"] = DEFAULT_PRESET
-        elif values["window"] == (earliest, latest):
-            st.session_state["preset"] = "All history"
-        else:
-            st.session_state["preset"] = "Custom"
         st.session_state["_last_query"] = parameters
     if len(st.session_state["window"]) == 2:
         start, end = st.session_state["window"]
         st.session_state["window"] = (max(earliest, min(start, latest)), max(earliest, min(end, latest)))
-    return default_window
 
 
 def apply_preset(history_bounds, recent_bounds):
     preset = st.session_state["preset"]
-    if preset == "All history":
-        st.session_state["window"] = history_bounds
-    elif preset in PRESET_DAYS:
-        first_report, last_report = recent_bounds
-        start = max(first_report, last_report - timedelta(days=PRESET_DAYS[preset] - 1))
-        st.session_state["window"] = (start, last_report)
+    if preset != "Custom":
+        st.session_state["window"] = preset_window(preset, history_bounds, recent_bounds)
 
 
 def custom_interval():
@@ -108,11 +94,7 @@ def date_filters(earliest, latest, hourly_dates, history_bounds, recent_bounds):
         st.error("Choose an end date on or after the start date.")
         st.stop()
     if not start <= st.session_state["day"] <= end:
-        available = [day for day in hourly_dates if start <= day <= end]
-        st.session_state["day"] = available[-1] if available else end
-    comparison = st.session_state.get("compare_day")
-    if comparison is not None and not start <= comparison <= end:
-        st.session_state["compare_day"] = None
+        st.session_state["day"] = latest_available_day(hourly_dates, window)
     return start, end
 
 
@@ -145,10 +127,13 @@ def report_details(earliest, latest, daily, hourly_dates, daily_fetched, catalog
         st.caption("The address bar contains a shareable link to your current view and filters.")
 
 
-def sync_url():
-    values = query_values(st.session_state)
-    current = {key: st.query_params.get_all(key) if key == "plant" else st.query_params[key] for key in st.query_params}
-    if current != values:
+def sync_url(view, default_window, context):
+    default_day = latest_available_day(context.hourly_dates, (context.start, context.end))
+    values = query_values(
+        st.session_state, view, default_window, default_day,
+        default_hour=context.default_hour, default_plants=context.default_plants,
+    )
+    if current_query_values() != values:
         st.query_params.from_dict(values)
     st.session_state["_last_query"] = values
 
@@ -191,23 +176,26 @@ def run_app():
             st.info("The connected collections have no reports with readable dates yet.")
             return
         earliest, latest = dates[0], dates[-1]
-        new_window = initialize_filters(earliest, latest, hourly_dates)
+        initialize_filters(earliest, latest, daily, hourly_dates, view)
         context = ViewContext(daily, hourly_dates, earliest, latest, daily_page=pages[1])
         metric = st.session_state["overview_metric"]
         history_bounds = all_history_bounds(earliest, latest, daily, view, metric)
         recent_bounds = recent_report_bounds(daily, hourly_dates, history_bounds, view, metric)
-        if new_window or st.session_state["preset"] == "All history" or view == "":
-            apply_preset(history_bounds, recent_bounds)
-        context.start, context.end = date_filters(
-            earliest, latest, hourly_dates, history_bounds, recent_bounds,
-        )
+        if view != "daily":
+            if st.session_state["preset"] == "All history" or view == "":
+                apply_preset(history_bounds, recent_bounds)
+            context.start, context.end = date_filters(
+                earliest, latest, hourly_dates, history_bounds, recent_bounds,
+            )
+        elif not earliest <= st.session_state["day"] <= latest:
+            st.session_state["day"] = latest_available_day(hourly_dates, (earliest, latest))
         for notice in st.session_state.pop("_filter_notices", []):
             st.info(notice)
         if invalid_dates:
             st.warning(f"{invalid_dates:,} daily records have unreadable dates. Coverage reflects the readable reports.")
         page.run()
         report_details(earliest, latest, daily, hourly_dates, daily_fetched, catalog_fetched)
-        sync_url()
+        sync_url(view, preset_window(DEFAULT_PRESET, history_bounds, recent_bounds), context)
     except DataUnavailable as error:
         st.error(str(error))
 
