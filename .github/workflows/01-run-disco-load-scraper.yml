@@ -2,7 +2,7 @@ name: Scrape DisCo Load Profile
 
 on:
   schedule:
-    - cron: '59 * * * *'
+    - cron: '20 * * * *'
   workflow_dispatch: {}  # Add workflow dispatch for manual triggering
 
 jobs:
@@ -13,8 +13,8 @@ jobs:
       SE_CHROMEDRIVER: /usr/bin/chromedriver
 
     steps:
-      - name: Wait 30 seconds
-        run: sleep 30
+      # - name: Wait 30 seconds
+      #   run: sleep 30
 
       - name: Check out code
         uses: actions/checkout@v4
