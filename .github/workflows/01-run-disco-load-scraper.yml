@@ -2,7 +2,7 @@ name: Scrape DisCo Load Profile
 
 on:
   schedule:
-    - cron: '20 * * * *'
+    - cron: '20 */6 * * *'
   workflow_dispatch: {}  # Add workflow dispatch for manual triggering
 
 jobs:
