@@ -140,6 +140,11 @@ else:
         print(len(grid_data.keys()))
         print(sorted(grid_data.keys()))
         write_to_mongo(the_date, grid_data)
+        # redundancy: update yesterday's data
+        yester_date = curr_date  - timedelta(days=1)
+        write_to_mongo(*get_grid_data(yester_date))
+        # two_days_ago = curr_date  - timedelta(days=2)
+        # write_to_mongo(*get_grid_data(two_days_ago))
     except Exception as e:
         print("No Data. Probable Grid Failure.")
         print(e)
